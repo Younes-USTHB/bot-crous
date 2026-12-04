@@ -214,13 +214,31 @@ def envoyer(message: str) -> None:
     for debut in range(0, len(message), 4000):
         morceau = message[debut:debut + 4000]
         try:
-            requests.post(f"{API_TELEGRAM}/sendMessage", data={
+            r = requests.post(f"{API_TELEGRAM}/sendMessage", data={
                 "chat_id": TELEGRAM_CHAT_ID,
                 "text": morceau,
                 "disable_web_page_preview": True,
             }, timeout=15)
+            # Telegram répond {"ok": true, ...} si le message est parti.
+            if not r.ok:
+                print(f"  ! Telegram a refusé le message ({r.status_code}) : {r.text[:200]}")
         except requests.RequestException as e:
             print(f"  ! Telegram indisponible : {e}")
+
+
+def verifier_telegram() -> bool:
+    """Vérifie que le token est valide (méthode getMe) et affiche le nom du bot."""
+    try:
+        r = requests.get(f"{API_TELEGRAM}/getMe", timeout=15)
+        donnees = r.json()
+    except (requests.RequestException, ValueError) as e:
+        print(f"  ! Impossible de joindre Telegram : {e}")
+        return False
+    if not donnees.get("ok"):
+        print(f"  ! Token Telegram refusé : {donnees.get('description')}")
+        return False
+    print(f"Telegram OK : bot @{donnees['result'].get('username')}")
+    return True
 
 
 def declarer_commandes() -> None:
@@ -490,6 +508,8 @@ def executer_une_fois() -> None:
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         print("⚠️  Secrets TELEGRAM_TOKEN / TELEGRAM_CHAT_ID manquants.")
         sys.exit(1)                         # GitHub affichera l'exécution en rouge
+    if not verifier_telegram():
+        sys.exit(1)                         # mauvais token : exécution en rouge
 
     premier_lancement = not FICHIER_DEJA_VUS.exists()
     dernier_update = charger_json(FICHIER_OFFSET, None)
