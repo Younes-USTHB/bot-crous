@@ -1,0 +1,53 @@
+# Lance le bot CROUS toutes les 5 minutes sur les serveurs de GitHub.
+# (GitHub peut retarder les lancements de quelques minutes aux heures chargées.)
+name: Bot CROUS
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"     # toutes les 5 minutes (heure UTC, peu importe ici)
+  workflow_dispatch:           # bouton "Run workflow" pour lancer à la main
+
+permissions:
+  contents: write              # nécessaire pour sauvegarder la mémoire du bot
+
+concurrency:
+  group: bot-crous             # jamais deux exécutions en même temps
+  cancel-in-progress: false
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le code et la mémoire du bot
+        uses: actions/checkout@v4
+
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt
+
+      - name: Lancer une vérification
+        run: python bot_crous.py --once
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+      - name: Sauvegarder la mémoire du bot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in logements_deja_vus.json reglages_bot.json telegram_offset.json; do
+            if [ -f "$f" ]; then git add "$f"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "Rien de nouveau à sauvegarder."
+            exit 0
+          fi
+          git commit -m "Mémoire du bot mise à jour [skip ci]"
+          git pull --rebase
+          git push
