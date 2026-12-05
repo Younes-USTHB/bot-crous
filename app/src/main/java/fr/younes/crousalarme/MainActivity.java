@@ -2,6 +2,7 @@ package fr.younes.crousalarme;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -20,29 +21,33 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.HashSet;
+import java.util.List;
 
-/** Écran principal : réglages, démarrage/arrêt, tests. */
+/** Écran principal : contrôle du bot, recherche, intervalle, sonnerie, autorisations. */
 public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView stateText;
-    private TextView statusText;
-    private EditText urlInput;
-    private EditText intervalInput;
-    private Button startStopBtn;
-    private Button testRingBtn;
-    private Button batteryBtn;
-    private Button fullScreenBtn;
+
+    private TextView stateText, statusText, nextText;
+    private Button startBtn, pauseBtn, stopBtn, testRingBtn;
+    private Button batteryBtn, fullScreenBtn, overlayBtn;
+    private static final int REQ_SOUND = 42;
+
+    private EditText cityInput, radiusInput, urlInput, minInput, secInput;
+    private EditText ringMinInput, ringSecInput, vibMinInput, vibSecInput;
+    private Switch autoOpenSwitch, vibrateSwitch, volumeSwitch, soundSwitch;
+    private Button soundBtn;
 
     private final Runnable refresher = new Runnable() {
         @Override
         public void run() {
             refresh();
-            handler.postDelayed(this, 2000);
+            handler.postDelayed(this, 1000);
         }
     };
 
@@ -51,7 +56,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         Notifs.createChannels(this);
         buildUi();
-
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -69,10 +73,10 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(refresher);
-        saveSettings();
+        saveSettings(false);
     }
 
-    // ---------------------------------------------------------------- UI
+    // =============================================================== Interface
 
     private void buildUi() {
         int pad = dp(16);
@@ -83,131 +87,317 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("Alarme CROUS Nanterre");
-        title.setTextSize(24);
+        title.setText("Alarme CROUS");
+        title.setTextSize(26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         stateText = new TextView(this);
-        stateText.setTextSize(18);
-        stateText.setPadding(0, dp(12), 0, 0);
+        stateText.setTextSize(20);
+        stateText.setTypeface(Typeface.DEFAULT_BOLD);
+        stateText.setPadding(0, dp(8), 0, 0);
         root.addView(stateText);
-
         statusText = new TextView(this);
-        statusText.setPadding(0, dp(4), 0, dp(12));
         root.addView(statusText);
+        nextText = new TextView(this);
+        nextText.setPadding(0, 0, 0, dp(8));
+        root.addView(nextText);
 
-        startStopBtn = addButton(root, "", v -> toggleWatch());
+        // ---- Contrôle du bot
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        startBtn = rowButton(row, "▶ Démarrer", v -> startOrResume());
+        pauseBtn = rowButton(row, "⏸ Pause", v -> askPause());
+        stopBtn = rowButton(row, "⏹ Arrêter", v -> stopWatch());
+        root.addView(row);
 
-        root.addView(label("URL de la recherche CROUS (fais ta recherche sur le site, puis copie l'adresse de la page de résultats) :"));
-        urlInput = new EditText(this);
+        addButton(root, "🔎 Recherche instantanée (voir les logements)", v -> instantSearch());
+
+        // ---- Ville
+        section(root, "Ville surveillée");
+        cityInput = input(root, "Ville (ex. Nanterre)", InputType.TYPE_CLASS_TEXT);
+        cityInput.setText(Prefs.city(this));
+        radiusInput = input(root, "Rayon autour de la ville (km)", InputType.TYPE_CLASS_NUMBER);
+        radiusInput.setText(String.valueOf(Prefs.radiusKm(this)));
+        addButton(root, "📍 Appliquer cette ville", v -> applyCity());
+
+        hint(root, "Ou colle directement l'adresse d'une recherche faite sur le site du CROUS :");
+        urlInput = input(root, "URL de recherche", InputType.TYPE_TEXT_VARIATION_URI);
         urlInput.setText(Prefs.url(this));
-        urlInput.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        root.addView(urlInput);
 
-        root.addView(label("Vérifier toutes les … minutes :"));
-        intervalInput = new EditText(this);
-        intervalInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        intervalInput.setText(String.valueOf(Prefs.intervalMin(this)));
-        root.addView(intervalInput);
+        // ---- Intervalle
+        section(root, "Intervalle de vérification");
+        LinearLayout iv = new LinearLayout(this);
+        iv.setOrientation(LinearLayout.HORIZONTAL);
+        int total = Prefs.intervalSec(this);
+        minInput = smallInput(iv, "minutes", String.valueOf(total / 60));
+        secInput = smallInput(iv, "secondes", String.valueOf(total % 60));
+        root.addView(iv);
+        hint(root, "Minimum " + Prefs.MIN_INTERVAL_SEC + " secondes, pour ne pas te faire bloquer par le site.");
+        addButton(root, "💾 Enregistrer les réglages", v -> saveSettings(true));
 
-        addButton(root, "Vérifier maintenant (sans sonner)", v -> checkNow());
+        // ---- Quand un logement est trouvé
+        section(root, "Quand un logement est trouvé");
+        autoOpenSwitch = toggle(root, "Ouvrir automatiquement le lien dans le navigateur",
+                Prefs.autoOpen(this), on -> {
+                    Prefs.setAutoOpen(this, on);
+                    if (on && !Settings.canDrawOverlays(this)) askOverlay();
+                });
+        // Sonnerie
+        section(root, "Sonnerie");
+        soundSwitch = toggle(root, "Sonnerie activée", Prefs.soundEnabled(this),
+                on -> Prefs.setSoundEnabled(this, on));
+        soundBtn = addButton(root, "", v -> pickSound());
+        addButton(root, "↩ Revenir à la sonnerie d'alarme du téléphone", v -> {
+            Prefs.setSoundUri(this, "");
+            Prefs.setSoundName(this, "");
+            refresh();
+        });
+        volumeSwitch = toggle(root, "Mettre le volume d'alarme au maximum",
+                Prefs.maxVolume(this), on -> Prefs.setMaxVolume(this, on));
+        hint(root, "Durée de la sonnerie :");
+        LinearLayout rr = new LinearLayout(this);
+        rr.setOrientation(LinearLayout.HORIZONTAL);
+        ringMinInput = smallInput(rr, "min", String.valueOf(Prefs.ringSec(this) / 60));
+        ringSecInput = smallInput(rr, "s", String.valueOf(Prefs.ringSec(this) % 60));
+        root.addView(rr);
+
+        // Vibreur
+        section(root, "Vibreur");
+        vibrateSwitch = toggle(root, "Vibreur activé", Prefs.vibrate(this), on -> Prefs.setVibrate(this, on));
+        hint(root, "Durée du vibreur :");
+        LinearLayout vr = new LinearLayout(this);
+        vr.setOrientation(LinearLayout.HORIZONTAL);
+        vibMinInput = smallInput(vr, "min", String.valueOf(Prefs.vibrateSec(this) / 60));
+        vibSecInput = smallInput(vr, "s", String.valueOf(Prefs.vibrateSec(this) % 60));
+        root.addView(vr);
+
         testRingBtn = addButton(root, "", v -> {
+            saveSettings(false);
             if (AlarmPlayer.isRinging()) AlarmPlayer.stop(this);
             else AlarmPlayer.start(this);
             refresh();
         });
 
-        root.addView(label("Réglages importants pour que l'alarme marche écran éteint :"));
-        batteryBtn = addButton(root, "Autoriser en arrière-plan (batterie)", v -> askBattery());
-        fullScreenBtn = addButton(root, "Autoriser l'alerte plein écran", v -> askFullScreen());
+        // ---- Autorisations
+        section(root, "Autorisations (indispensables écran éteint)");
+        batteryBtn = addButton(root, "", v -> askBattery());
+        overlayBtn = addButton(root, "", v -> askOverlay());
+        fullScreenBtn = addButton(root, "", v -> askFullScreen());
 
-        root.addView(label("Facultatif :"));
-        addButton(root, "Se connecter au CROUS (voir plus d'offres)",
+        // ---- Divers
+        section(root, "Divers");
+        addButton(root, "🔐 Se connecter au CROUS (voir plus d'offres)",
                 v -> startActivity(new Intent(this, LoginActivity.class)));
-        addButton(root, "Oublier les logements déjà signalés", v -> {
+        addButton(root, "🧹 Oublier les logements déjà signalés", v -> {
             Prefs.setSeen(this, new HashSet<>());
-            Toast.makeText(this, "Liste vidée : les logements actuels resonneront.", Toast.LENGTH_LONG).show();
+            toast("Liste vidée : les logements actuels sonneront de nouveau.");
         });
 
         setContentView(scroll);
     }
 
-    private TextView label(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setPadding(0, dp(16), 0, dp(4));
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        return t;
-    }
-
-    private Button addButton(LinearLayout parent, String text, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        parent.addView(b, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        return b;
-    }
-
     private void refresh() {
         boolean on = Prefs.enabled(this);
-        stateText.setText(on ? "🟢 Surveillance ACTIVE" : "🔴 Surveillance arrêtée");
-        stateText.setTextColor(on ? Color.parseColor("#1B873F") : Color.parseColor("#C62828"));
+        boolean paused = on && Prefs.isPaused(this);
+
+        if (!on) {
+            stateText.setText("🔴 Bot arrêté");
+            stateText.setTextColor(Color.parseColor("#C62828"));
+        } else if (paused) {
+            stateText.setText("🟠 Bot en pause");
+            stateText.setTextColor(Color.parseColor("#E07B00"));
+        } else {
+            stateText.setText("🟢 Bot actif");
+            stateText.setTextColor(Color.parseColor("#1B873F"));
+        }
         statusText.setText("Dernière vérification : " + Prefs.status(this));
-        startStopBtn.setText(on ? "Arrêter la surveillance" : "Démarrer la surveillance");
-        testRingBtn.setText(AlarmPlayer.isRinging() ? "Arrêter la sonnerie" : "Tester la sonnerie");
+
+        if (on && !paused) {
+            long s = Math.max(0, (Prefs.nextCheckAt(this) - System.currentTimeMillis()) / 1000);
+            nextText.setText("Prochaine vérification dans " + s + " s");
+        } else {
+            nextText.setText("");
+        }
+
+        startBtn.setText(paused ? "▶ Reprendre" : "▶ Démarrer");
+        startBtn.setEnabled(!on || paused);
+        pauseBtn.setEnabled(on && !paused);
+        stopBtn.setEnabled(on);
+        testRingBtn.setText(AlarmPlayer.isRinging() ? "🔕 Arrêter l'alarme" : "🔔 Tester l'alarme (son + vibreur)");
+        String sn = Prefs.soundName(this);
+        soundBtn.setText("🎵 Choisir un son dans mes fichiers (actuel : "
+                + (sn.isEmpty() ? "alarme du téléphone" : sn) + ")");
 
         PowerManager pm = getSystemService(PowerManager.class);
-        boolean batteryOk = pm.isIgnoringBatteryOptimizations(getPackageName());
-        batteryBtn.setText(batteryOk ? "✅ Arrière-plan autorisé" : "⚠️ Autoriser en arrière-plan (batterie)");
-
-        boolean fullOk = true;
-        if (Build.VERSION.SDK_INT >= 34) {
-            fullOk = getSystemService(NotificationManager.class).canUseFullScreenIntent();
-        }
+        batteryBtn.setText(pm.isIgnoringBatteryOptimizations(getPackageName())
+                ? "✅ Batterie : autorisé en arrière-plan" : "⚠️ Autoriser en arrière-plan (batterie)");
+        overlayBtn.setText(Settings.canDrawOverlays(this)
+                ? "✅ Ouverture automatique autorisée"
+                : "⚠️ Autoriser « afficher par-dessus » (ouverture auto)");
+        boolean fullOk = Build.VERSION.SDK_INT < 34
+                || getSystemService(NotificationManager.class).canUseFullScreenIntent();
         fullScreenBtn.setText(fullOk ? "✅ Alerte plein écran autorisée" : "⚠️ Autoriser l'alerte plein écran");
     }
 
-    // ---------------------------------------------------------------- Actions
+    // =============================================================== Actions du bot
 
-    private void saveSettings() {
-        Prefs.setUrl(this, urlInput.getText().toString());
-        try {
-            Prefs.setIntervalMin(this, Integer.parseInt(intervalInput.getText().toString().trim()));
-        } catch (NumberFormatException ignored) {}
+    private Intent service(String action) {
+        Intent i = new Intent(this, WatchService.class);
+        if (action != null) i.setAction(action);
+        return i;
     }
 
-    private void toggleWatch() {
-        saveSettings();
-        if (Prefs.enabled(this)) {
-            startService(new Intent(this, WatchService.class).setAction(WatchService.ACTION_STOP));
-            Prefs.setEnabled(this, false);
+    private void startOrResume() {
+        saveSettings(false);
+        if (Prefs.enabled(this) && Prefs.isPaused(this)) {
+            startForegroundService(service(WatchService.ACTION_RESUME));
         } else {
-            startForegroundService(new Intent(this, WatchService.class));
+            Prefs.setPausedUntil(this, 0);
+            startForegroundService(service(null));
             Prefs.setEnabled(this, true);
         }
         refresh();
     }
 
-    private void checkNow() {
-        saveSettings();
+    private void askPause() {
+        String[] labels = {"15 minutes", "30 minutes", "1 heure", "3 heures", "Jusqu'à ce que je reprenne"};
+        int[] minutes = {15, 30, 60, 180, -1};
+        new AlertDialog.Builder(this)
+                .setTitle("Mettre en pause")
+                .setItems(labels, (d, which) -> {
+                    startForegroundService(service(WatchService.ACTION_PAUSE)
+                            .putExtra(WatchService.EXTRA_PAUSE_MIN, minutes[which]));
+                    toast("Bot en pause.");
+                })
+                .show();
+    }
+
+    private void stopWatch() {
+        startForegroundService(service(WatchService.ACTION_STOP));
+        Prefs.setEnabled(this, false);
+        refresh();
+    }
+
+    private void instantSearch() {
+        saveSettings(false);
         String url = Prefs.url(this);
-        Toast.makeText(this, "Vérification…", Toast.LENGTH_SHORT).show();
+        toast("Recherche en cours…");
         new Thread(() -> {
-            String msg;
             try {
                 Checker.Result r = Checker.fetch(url);
-                msg = r.ids.size() + " logement(s) affiché(s) en ce moment.";
-                if (r.ids.isEmpty() && r.noResultText) msg += "\nLe site indique « Aucun logement trouvé ».";
+                runOnUiThread(() -> showResults(r, url));
             } catch (Exception e) {
-                msg = "Erreur : " + e.getMessage();
+                runOnUiThread(() -> toast("Erreur : " + e.getMessage()));
             }
-            String finalMsg = msg;
-            runOnUiThread(() -> Toast.makeText(this, finalMsg, Toast.LENGTH_LONG).show());
+        }).start();
+        if (Prefs.enabled(this) && !Prefs.isPaused(this)) {
+            startForegroundService(service(WatchService.ACTION_CHECK_NOW));
+        }
+    }
+
+    private void showResults(Checker.Result r, String url) {
+        List<String> paths = r.paths;
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(paths.size() + " logement(s) trouvé(s)")
+                .setPositiveButton("Ouvrir la recherche", (d, w) -> openLink(url))
+                .setNegativeButton("Fermer", null);
+        if (paths.isEmpty()) {
+            b.setMessage(r.noResultText ? "Le site indique « Aucun logement trouvé »."
+                    : "Aucun logement détecté sur la page.");
+        } else {
+            String[] items = new String[paths.size()];
+            for (int i = 0; i < items.length; i++) {
+                String p = paths.get(i);
+                items[i] = "Logement n°" + p.substring(p.lastIndexOf('/') + 1) + "  →  ouvrir";
+            }
+            b.setItems(items, (d, which) -> openLink(Checker.absolute(paths.get(which))));
+        }
+        b.show();
+    }
+
+    private void applyCity() {
+        String city = cityInput.getText().toString().trim();
+        if (city.isEmpty()) {
+            toast("Écris une ville.");
+            return;
+        }
+        int km = parseInt(radiusInput, 3);
+        toast("Recherche de " + city + "…");
+        new Thread(() -> {
+            try {
+                CitySearch.Place p = CitySearch.geocode(city);
+                String url = CitySearch.buildUrl(Prefs.url(this), p, km);
+                runOnUiThread(() -> {
+                    Prefs.setCity(this, p.name);
+                    Prefs.setRadiusKm(this, km);
+                    Prefs.setUrl(this, url);
+                    cityInput.setText(p.name);
+                    urlInput.setText(url);
+                    Prefs.setSeen(this, new HashSet<>());
+                    toast("Ville appliquée : " + p.name + " (" + km + " km)");
+                    if (Prefs.enabled(this) && !Prefs.isPaused(this)) {
+                        startForegroundService(service(WatchService.ACTION_CHECK_NOW));
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Erreur : " + e.getMessage()));
+            }
         }).start();
     }
+
+    private void saveSettings(boolean showToast) {
+        Prefs.setUrl(this, urlInput.getText().toString());
+        int total = parseInt(minInput, 0) * 60 + parseInt(secInput, 0);
+        if (total < Prefs.MIN_INTERVAL_SEC) {
+            total = Prefs.MIN_INTERVAL_SEC;
+            if (showToast) toast("Intervalle trop court : réglé sur " + total + " s.");
+        }
+        Prefs.setIntervalSec(this, total);
+        minInput.setText(String.valueOf(total / 60));
+        secInput.setText(String.valueOf(total % 60));
+        Prefs.setRingSec(this, parseInt(ringMinInput, 0) * 60 + parseInt(ringSecInput, 0));
+        Prefs.setVibrateSec(this, parseInt(vibMinInput, 0) * 60 + parseInt(vibSecInput, 0));
+        // Le nouvel intervalle s'applique dès maintenant
+        long next = System.currentTimeMillis() + total * 1000L;
+        if (Prefs.nextCheckAt(this) > next) Prefs.setNextCheckAt(this, next);
+        if (showToast) toast("Réglages enregistrés (toutes les " + total / 60 + " min " + total % 60 + " s).");
+    }
+
+    // =============================================================== Choix du son
+
+    private void pickSound() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("audio/*");
+        try {
+            startActivityForResult(i, REQ_SOUND);
+        } catch (Exception e) {
+            toast("Aucun gestionnaire de fichiers trouvé.");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SOUND || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            // Garder l'accès au fichier même après redémarrage du téléphone
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+        String name = uri.getLastPathSegment();
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (Exception ignored) {}
+        Prefs.setSoundUri(this, uri.toString());
+        Prefs.setSoundName(this, name);
+        toast("Son choisi : " + name);
+        refresh();
+    }
+
+    // =============================================================== Autorisations
 
     private void askBattery() {
         PowerManager pm = getSystemService(PowerManager.class);
@@ -220,15 +410,115 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void askOverlay() {
+        if (Settings.canDrawOverlays(this)) return;
+        toast("Active « Alarme CROUS » dans la liste.");
+        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName())));
+    }
+
     private void askFullScreen() {
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
                         .setData(Uri.parse("package:" + getPackageName())));
             } catch (Exception e) {
-                Toast.makeText(this, "Ouvre les réglages de l'appli pour l'autoriser.", Toast.LENGTH_LONG).show();
+                toast("Ouvre les réglages de l'appli pour l'autoriser.");
             }
         }
+    }
+
+    // =============================================================== Petits outils
+
+    private void openLink(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("Impossible d'ouvrir le lien.");
+        }
+    }
+
+    private int parseInt(EditText e, int def) {
+        try {
+            return Integer.parseInt(e.getText().toString().trim());
+        } catch (NumberFormatException ex) {
+            return def;
+        }
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+    }
+
+    private void section(LinearLayout parent, String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(18);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(20), 0, dp(4));
+        parent.addView(t);
+    }
+
+    private void hint(LinearLayout parent, String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setPadding(0, dp(6), 0, 0);
+        parent.addView(t);
+    }
+
+    private EditText input(LinearLayout parent, String hint, int type) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(type);
+        e.setSingleLine(true);
+        parent.addView(e);
+        return e;
+    }
+
+    private EditText smallInput(LinearLayout row, String suffix, String value) {
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        e.setText(value);
+        e.setEms(3);
+        row.addView(e);
+        TextView t = new TextView(this);
+        t.setText(" " + suffix + "   ");
+        row.addView(t);
+        return e;
+    }
+
+    private interface OnToggle {
+        void changed(boolean on);
+    }
+
+    private Switch toggle(LinearLayout parent, String text, boolean checked, OnToggle l) {
+        Switch s = new Switch(this);
+        s.setText(text);
+        s.setChecked(checked);
+        s.setPadding(0, dp(8), 0, dp(8));
+        s.setOnCheckedChangeListener((b, on) -> l.changed(on));
+        parent.addView(s, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return s;
+    }
+
+    private Button addButton(LinearLayout parent, String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(l);
+        parent.addView(b, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return b;
+    }
+
+    private Button rowButton(LinearLayout row, String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(l);
+        row.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return b;
     }
 
     private int dp(int v) {

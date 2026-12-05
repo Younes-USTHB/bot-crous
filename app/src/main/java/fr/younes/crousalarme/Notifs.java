@@ -37,27 +37,48 @@ public final class Notifs {
         nm.createNotificationChannel(alert);
     }
 
+    private static PendingIntent serviceAction(Context c, int code, String action, int pauseMin) {
+        Intent i = new Intent(c, WatchService.class).setAction(action);
+        if (pauseMin != 0) i.putExtra(WatchService.EXTRA_PAUSE_MIN, pauseMin);
+        return PendingIntent.getService(c, code, i, FLAGS);
+    }
+
+    private static Notification.Action action(String title, PendingIntent pi) {
+        return new Notification.Action.Builder((Icon) null, title, pi).build();
+    }
+
     public static Notification watch(Context c, String text) {
         PendingIntent open = PendingIntent.getActivity(c, 0,
                 new Intent(c, MainActivity.class), FLAGS);
-        PendingIntent stop = PendingIntent.getService(c, 1,
-                new Intent(c, WatchService.class).setAction(WatchService.ACTION_STOP), FLAGS);
+        boolean paused = Prefs.isPaused(c);
 
-        return new Notification.Builder(c, CH_WATCH)
+        Notification.Builder b = new Notification.Builder(c, CH_WATCH)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("Surveillance CROUS active")
+                .setContentTitle(paused ? "Surveillance CROUS en pause" : "Surveillance CROUS active")
                 .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setContentIntent(open)
-                .addAction(new Notification.Action.Builder((Icon) null, "Arrêter la surveillance", stop).build())
-                .build();
+                .setContentIntent(open);
+
+        if (paused) {
+            b.addAction(action("Reprendre", serviceAction(c, 10, WatchService.ACTION_RESUME, 0)));
+        } else {
+            b.addAction(action("Vérifier", serviceAction(c, 11, WatchService.ACTION_CHECK_NOW, 0)));
+            b.addAction(action("Pause 1 h", serviceAction(c, 12, WatchService.ACTION_PAUSE, 60)));
+        }
+        b.addAction(action("Arrêter", serviceAction(c, 13, WatchService.ACTION_STOP, 0)));
+        return b.build();
     }
 
-    public static void alert(Context c, String text) {
-        Intent full = new Intent(c, AlarmActivity.class)
+    public static Intent alarmIntent(Context c, String link) {
+        return new Intent(c, AlarmActivity.class)
+                .putExtra(AlarmActivity.EXTRA_LINK, link)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent fullPi = PendingIntent.getActivity(c, 2, full, FLAGS);
+    }
+
+    public static void alert(Context c, String text, String link) {
+        PendingIntent fullPi = PendingIntent.getActivity(c, 2, alarmIntent(c, link), FLAGS);
         PendingIntent stopPi = PendingIntent.getBroadcast(c, 3,
                 new Intent(c, StopReceiver.class), FLAGS);
 
@@ -70,7 +91,7 @@ public final class Notifs {
                 .setFullScreenIntent(fullPi, true)
                 .setContentIntent(fullPi)
                 .setDeleteIntent(stopPi)
-                .addAction(new Notification.Action.Builder((Icon) null, "Arrêter la sonnerie", stopPi).build())
+                .addAction(action("Arrêter la sonnerie", stopPi))
                 .setAutoCancel(true)
                 .build();
 

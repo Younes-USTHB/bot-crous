@@ -15,6 +15,13 @@ import android.widget.TextView;
 /** Écran plein écran affiché quand un logement apparaît (même écran verrouillé). */
 public class AlarmActivity extends Activity {
 
+    public static final String EXTRA_LINK = "link";
+
+    private String link() {
+        String l = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_LINK);
+        return l != null ? l : Prefs.lastLink(this);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -49,11 +56,11 @@ public class AlarmActivity extends Activity {
         root.addView(hint);
 
         Button open = new Button(this);
-        open.setText("Ouvrir le site du CROUS");
+        open.setText("Ouvrir le logement");
         open.setTextSize(20);
         open.setOnClickListener(v -> {
             AlarmPlayer.stop(this);
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Prefs.url(this))));
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link())));
             finish();
         });
         root.addView(open, new LinearLayout.LayoutParams(
@@ -72,6 +79,12 @@ public class AlarmActivity extends Activity {
         root.addView(stop, lp);
 
         setContentView(root);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
     }
 
     private int dp(int v) {

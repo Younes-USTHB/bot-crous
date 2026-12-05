@@ -17,22 +17,30 @@ import java.util.regex.Pattern;
 /** Télécharge la page de recherche CROUS et repère les logements affichés. */
 public final class Checker {
 
+    public static final String BASE = "https://trouverunlogement.lescrous.fr";
+
     /** Chaque logement a un lien du type /tools/48/accommodations/1234 */
-    private static final Pattern ACCOMMODATION = Pattern.compile("/accommodations/(\\d+)");
+    private static final Pattern ACCOMMODATION =
+            Pattern.compile("(?:/tools/\\d+)?/accommodations/\\d+");
 
     public static final class Result {
-        public final List<String> ids;
+        /** Chemins des logements, ex. /tools/48/accommodations/1234 */
+        public final List<String> paths;
         public final boolean noResultText;
 
-        Result(List<String> ids, boolean noResultText) {
-            this.ids = ids;
+        Result(List<String> paths, boolean noResultText) {
+            this.paths = paths;
             this.noResultText = noResultText;
         }
     }
 
     private Checker() {}
 
-    public static Result fetch(String url) throws IOException {
+    public static String absolute(String path) {
+        return path.startsWith("http") ? path : BASE + path;
+    }
+
+    public static String get(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(20_000);
         c.setReadTimeout(30_000);
@@ -42,32 +50,35 @@ public final class Checker {
         c.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9");
 
         // Si tu t'es connecté au CROUS dans l'appli, on réutilise ta session.
-        try {
-            String cookie = CookieManager.getInstance().getCookie(url);
-            if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
-        } catch (Throwable ignored) {
-            // WebView indisponible : on continue sans session.
+        if (url.startsWith(BASE)) {
+            try {
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+            } catch (Throwable ignored) {
+                // WebView indisponible : on continue sans session.
+            }
         }
 
         try {
             int code = c.getResponseCode();
             if (code != 200) throw new IOException("réponse HTTP " + code);
-
             StringBuilder sb = new StringBuilder();
             try (BufferedReader in = new BufferedReader(
                     new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = in.readLine()) != null) sb.append(line).append('\n');
             }
-            String html = sb.toString();
-
-            LinkedHashSet<String> ids = new LinkedHashSet<>();
-            Matcher m = ACCOMMODATION.matcher(html);
-            while (m.find()) ids.add(m.group(1));
-
-            return new Result(new ArrayList<>(ids), html.contains("Aucun logement trouvé"));
+            return sb.toString();
         } finally {
             c.disconnect();
         }
+    }
+
+    public static Result fetch(String url) throws IOException {
+        String html = get(url);
+        LinkedHashSet<String> paths = new LinkedHashSet<>();
+        Matcher m = ACCOMMODATION.matcher(html);
+        while (m.find()) paths.add(m.group());
+        return new Result(new ArrayList<>(paths), html.contains("Aucun logement trouvé"));
     }
 }

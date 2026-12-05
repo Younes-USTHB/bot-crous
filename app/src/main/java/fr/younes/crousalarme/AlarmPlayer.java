@@ -13,16 +13,18 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 
-/** Fait sonner le téléphone comme un réveil, avec vibrations, jusqu'à l'arrêt. */
+/**
+ * Fait sonner le téléphone comme un réveil.
+ * Son (alarme du téléphone ou fichier choisi) et vibreur ont chacun leur durée.
+ */
 public final class AlarmPlayer {
-
-    /** La sonnerie s'arrête toute seule au bout de 15 minutes. */
-    private static final long AUTO_STOP_MS = 15 * 60 * 1000L;
 
     private static MediaPlayer player;
     private static Vibrator vibrator;
     private static Context appContext;
     private static final Handler HANDLER = new Handler(Looper.getMainLooper());
+    private static final Object SOUND_TOKEN = new Object();
+    private static final Object VIBRATE_TOKEN = new Object();
 
     private AlarmPlayer() {}
 
@@ -34,22 +36,54 @@ public final class AlarmPlayer {
         if (isRinging()) return;
         appContext = ctx.getApplicationContext();
 
-        // Volume « alarme » au maximum
-        try {
-            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
-            am.setStreamVolume(AudioManager.STREAM_ALARM,
-                    am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
-        } catch (Exception ignored) {}
-
-        Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-        if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-        if (uri == null) uri = Settings.System.DEFAULT_NOTIFICATION_URI;
-
         AudioAttributes attrs = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
+        if (Prefs.soundEnabled(appContext)) {
+            if (Prefs.maxVolume(appContext)) {
+                try {
+                    AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+                    am.setStreamVolume(AudioManager.STREAM_ALARM,
+                            am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
+                } catch (Exception ignored) {}
+            }
+            player = createPlayer(attrs, customUri());
+            if (player == null) player = createPlayer(attrs, defaultUri());   // fichier illisible → son par défaut
+            if (player != null) {
+                HANDLER.postAtTime(AlarmPlayer::stopSound, SOUND_TOKEN,
+                        android.os.SystemClock.uptimeMillis() + Prefs.ringSec(appContext) * 1000L);
+            }
+        }
+
+        if (Prefs.vibrate(appContext)) {
+            try {
+                Vibrator v = (Vibrator) appContext.getSystemService(Context.VIBRATOR_SERVICE);
+                if (v != null && v.hasVibrator()) {
+                    v.vibrate(VibrationEffect.createWaveform(new long[]{0, 800, 400}, 0), attrs);
+                    vibrator = v;
+                    HANDLER.postAtTime(AlarmPlayer::stopVibration, VIBRATE_TOKEN,
+                            android.os.SystemClock.uptimeMillis() + Prefs.vibrateSec(appContext) * 1000L);
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static Uri customUri() {
+        String s = Prefs.soundUri(appContext);
+        return s.isEmpty() ? null : Uri.parse(s);
+    }
+
+    private static Uri defaultUri() {
+        Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        if (uri == null) uri = Settings.System.DEFAULT_NOTIFICATION_URI;
+        return uri;
+    }
+
+    private static MediaPlayer createPlayer(AudioAttributes attrs, Uri uri) {
+        if (uri == null) return null;
         try {
             MediaPlayer mp = new MediaPlayer();
             mp.setAudioAttributes(attrs);
@@ -57,24 +91,13 @@ public final class AlarmPlayer {
             mp.setLooping(true);
             mp.prepare();
             mp.start();
-            player = mp;
+            return mp;
         } catch (Exception e) {
-            player = null;
+            return null;
         }
-
-        try {
-            Vibrator v = (Vibrator) appContext.getSystemService(Context.VIBRATOR_SERVICE);
-            if (v != null && v.hasVibrator()) {
-                v.vibrate(VibrationEffect.createWaveform(new long[]{0, 800, 400}, 0), attrs);
-                vibrator = v;
-            }
-        } catch (Exception ignored) {}
-
-        HANDLER.removeCallbacksAndMessages(null);
-        HANDLER.postDelayed(() -> stop(appContext), AUTO_STOP_MS);
     }
 
-    public static synchronized void stop(Context ctx) {
+    private static synchronized void stopSound() {
         if (player != null) {
             try {
                 player.stop();
@@ -82,11 +105,20 @@ public final class AlarmPlayer {
             player.release();
             player = null;
         }
+        HANDLER.removeCallbacksAndMessages(SOUND_TOKEN);
+    }
+
+    private static synchronized void stopVibration() {
         if (vibrator != null) {
             vibrator.cancel();
             vibrator = null;
         }
-        HANDLER.removeCallbacksAndMessages(null);
+        HANDLER.removeCallbacksAndMessages(VIBRATE_TOKEN);
+    }
+
+    public static synchronized void stop(Context ctx) {
+        stopSound();
+        stopVibration();
         if (ctx != null) {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm != null) nm.cancel(Notifs.ID_ALERT);
