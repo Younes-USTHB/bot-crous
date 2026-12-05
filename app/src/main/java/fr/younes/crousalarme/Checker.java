@@ -1,0 +1,73 @@
+package fr.younes.crousalarme;
+
+import android.webkit.CookieManager;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Télécharge la page de recherche CROUS et repère les logements affichés. */
+public final class Checker {
+
+    /** Chaque logement a un lien du type /tools/48/accommodations/1234 */
+    private static final Pattern ACCOMMODATION = Pattern.compile("/accommodations/(\\d+)");
+
+    public static final class Result {
+        public final List<String> ids;
+        public final boolean noResultText;
+
+        Result(List<String> ids, boolean noResultText) {
+            this.ids = ids;
+            this.noResultText = noResultText;
+        }
+    }
+
+    private Checker() {}
+
+    public static Result fetch(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(20_000);
+        c.setReadTimeout(30_000);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36");
+        c.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9");
+
+        // Si tu t'es connecté au CROUS dans l'appli, on réutilise ta session.
+        try {
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+        } catch (Throwable ignored) {
+            // WebView indisponible : on continue sans session.
+        }
+
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("réponse HTTP " + code);
+
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader in = new BufferedReader(
+                    new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = in.readLine()) != null) sb.append(line).append('\n');
+            }
+            String html = sb.toString();
+
+            LinkedHashSet<String> ids = new LinkedHashSet<>();
+            Matcher m = ACCOMMODATION.matcher(html);
+            while (m.find()) ids.add(m.group(1));
+
+            return new Result(new ArrayList<>(ids), html.contains("Aucun logement trouvé"));
+        } finally {
+            c.disconnect();
+        }
+    }
+}
