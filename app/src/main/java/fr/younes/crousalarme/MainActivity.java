@@ -114,12 +114,20 @@ public class MainActivity extends Activity {
         addButton(root, "🔎 Recherche instantanée (voir les logements)", v -> instantSearch());
 
         // ---- Ville
-        section(root, "Ville surveillée");
-        cityInput = input(root, "Ville (ex. Nanterre)", InputType.TYPE_CLASS_TEXT);
+        section(root, "Zone surveillée");
+        hint(root, "« Île-de-France » (par défaut), « France », ou le nom d'une ville :");
+        cityInput = input(root, "Île-de-France", InputType.TYPE_CLASS_TEXT);
         cityInput.setText(Prefs.city(this));
-        radiusInput = input(root, "Rayon autour de la ville (km)", InputType.TYPE_CLASS_NUMBER);
+        radiusInput = input(root, "Rayon autour de la ville en km (ignoré pour une région)", InputType.TYPE_CLASS_NUMBER);
         radiusInput.setText(String.valueOf(Prefs.radiusKm(this)));
-        addButton(root, "📍 Appliquer cette ville", v -> applyCity());
+        LinearLayout zr = new LinearLayout(this);
+        zr.setOrientation(LinearLayout.HORIZONTAL);
+        rowButton(zr, "📍 Appliquer", v -> applyCity());
+        rowButton(zr, "↩ Île-de-France", v -> {
+            cityInput.setText(Prefs.DEFAULT_ZONE);
+            applyCity();
+        });
+        root.addView(zr);
 
         hint(root, "Ou colle directement l'adresse d'une recherche faite sur le site du CROUS :");
         urlInput = input(root, "URL de recherche", InputType.TYPE_TEXT_VARIATION_URI);
@@ -299,7 +307,7 @@ public class MainActivity extends Activity {
     private void showResults(Checker.Result r, String url) {
         List<String> paths = r.paths;
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle(paths.size() + " logement(s) trouvé(s)")
+                .setTitle(Math.max(paths.size(), r.total) + " logement(s) trouvé(s)")
                 .setPositiveButton("Ouvrir la recherche", (d, w) -> openLink(url))
                 .setNegativeButton("Fermer", null);
         if (paths.isEmpty()) {
@@ -317,25 +325,22 @@ public class MainActivity extends Activity {
     }
 
     private void applyCity() {
-        String city = cityInput.getText().toString().trim();
-        if (city.isEmpty()) {
-            toast("Écris une ville.");
-            return;
-        }
+        String zone = cityInput.getText().toString().trim();
+        if (zone.isEmpty()) zone = Prefs.DEFAULT_ZONE;
+        String z = zone;
         int km = parseInt(radiusInput, 3);
-        toast("Recherche de " + city + "…");
+        toast("Recherche de « " + z + " »…");
         new Thread(() -> {
             try {
-                CitySearch.Place p = CitySearch.geocode(city);
-                String url = CitySearch.buildUrl(Prefs.url(this), p, km);
+                String url = CitySearch.urlForZone(Prefs.url(this), z, km);
                 runOnUiThread(() -> {
-                    Prefs.setCity(this, p.name);
+                    Prefs.setCity(this, z);
                     Prefs.setRadiusKm(this, km);
                     Prefs.setUrl(this, url);
-                    cityInput.setText(p.name);
+                    cityInput.setText(z);
                     urlInput.setText(url);
                     Prefs.setSeen(this, new HashSet<>());
-                    toast("Ville appliquée : " + p.name + " (" + km + " km)");
+                    toast("Zone appliquée : " + z + (CitySearch.isPreset(z) ? "" : " (" + km + " km)"));
                     if (Prefs.enabled(this) && !Prefs.isPaused(this)) {
                         startForegroundService(service(WatchService.ACTION_CHECK_NOW));
                     }
@@ -412,9 +417,25 @@ public class MainActivity extends Activity {
 
     private void askOverlay() {
         if (Settings.canDrawOverlays(this)) return;
-        toast("Active « Alarme CROUS » dans la liste.");
-        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + getPackageName())));
+        new AlertDialog.Builder(this)
+                .setTitle("Autoriser l'ouverture automatique")
+                .setMessage("Android bloque cette autorisation pour les applis installées hors Play Store "
+                        + "(« L'accès a été refusé à cette appli »). Pour la débloquer :\n\n"
+                        + "1. Appuie sur « Infos de l'appli » ci-dessous.\n"
+                        + "2. Appuie sur les 3 points ⋮ en haut à droite.\n"
+                        + "3. Choisis « Autoriser les paramètres restreints » et confirme.\n"
+                        + "4. Reviens ici et appuie sur « Autoriser la superposition », "
+                        + "puis active « Alarme CROUS ».\n\n"
+                        + "Si tu ne vois pas les 3 points, ouvre d'abord une fois l'écran de superposition "
+                        + "(il sera refusé), puis recommence l'étape 1.")
+                .setPositiveButton("Infos de l'appli", (d, w) ->
+                        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName()))))
+                .setNeutralButton("Autoriser la superposition", (d, w) ->
+                        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName()))))
+                .setNegativeButton("Plus tard", null)
+                .show();
     }
 
     private void askFullScreen() {

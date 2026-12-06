@@ -79,6 +79,14 @@ public class AlarmActivity extends Activity {
         root.addView(stop, lp);
 
         setContentView(root);
+
+        // Option « ouvrir automatiquement » : l'écran d'alerte (lancé par Android, même
+        // téléphone verrouillé) ouvre directement le lien du logement.
+        if (savedInstanceState == null && Prefs.autoOpen(this)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link())));
+            } catch (Exception ignored) {}
+        }
     }
 
     @Override

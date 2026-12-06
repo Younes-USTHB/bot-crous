@@ -27,10 +27,13 @@ public final class Checker {
         /** Chemins des logements, ex. /tools/48/accommodations/1234 */
         public final List<String> paths;
         public final boolean noResultText;
+        /** Nombre annoncé par le site. */
+        public final int total;
 
-        Result(List<String> paths, boolean noResultText) {
+        Result(List<String> paths, boolean noResultText, int total) {
             this.paths = paths;
             this.noResultText = noResultText;
+            this.total = total;
         }
     }
 
@@ -74,11 +77,30 @@ public final class Checker {
         }
     }
 
+    /** « 12 logements trouvés » → 12 */
+    private static final Pattern TOTAL = Pattern.compile("(\\d+)\\s+logements?\\s+trouv");
+    private static final int MAX_PAGES = 10;
+
     public static Result fetch(String url) throws IOException {
         String html = get(url);
+        boolean none = html.contains("Aucun logement trouvé");
         LinkedHashSet<String> paths = new LinkedHashSet<>();
+        addPaths(html, paths);
+
+        // Plusieurs pages de résultats : on les parcourt (10 pages max).
+        Matcher t = TOTAL.matcher(html);
+        int total = t.find() ? Integer.parseInt(t.group(1)) : paths.size();
+        String sep = url.contains("?") ? "&" : "?";
+        for (int page = 2; page <= MAX_PAGES && paths.size() < total; page++) {
+            int before = paths.size();
+            addPaths(get(url + sep + "page=" + page), paths);
+            if (paths.size() == before) break;
+        }
+        return new Result(new ArrayList<>(paths), none, total);
+    }
+
+    private static void addPaths(String html, LinkedHashSet<String> paths) {
         Matcher m = ACCOMMODATION.matcher(html);
         while (m.find()) paths.add(m.group());
-        return new Result(new ArrayList<>(paths), html.contains("Aucun logement trouvé"));
     }
 }

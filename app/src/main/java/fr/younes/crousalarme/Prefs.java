@@ -9,9 +9,12 @@ import java.util.Set;
 /** Réglages et état de l'appli, stockés sur le téléphone. */
 public final class Prefs {
 
-    /** Recherche par défaut : zone autour de Nanterre (ouest_nord_est_sud). */
+    /** Zone par défaut. */
+    public static final String DEFAULT_ZONE = "Île-de-France";
+
+    /** Recherche par défaut : toute l'Île-de-France (ouest_nord_est_sud). */
     public static final String DEFAULT_URL =
-            "https://trouverunlogement.lescrous.fr/tools/48/search?bounds=2.1700_48.9150_2.2450_48.8750";
+            "https://trouverunlogement.lescrous.fr/tools/48/search?bounds=1.4461_49.2413_3.5590_48.1205";
 
     /** Intervalle minimum autorisé, pour ne pas surcharger le site du CROUS. */
     public static final int MIN_INTERVAL_SEC = 10;
@@ -25,20 +28,20 @@ public final class Prefs {
     // ---- Recherche
 
     public static String url(Context c) {
-        String u = sp(c).getString("url", "");
+        String u = sp(c).getString("search_url", "");
         return (u == null || u.trim().isEmpty()) ? DEFAULT_URL : u.trim();
     }
 
     public static void setUrl(Context c, String url) {
-        sp(c).edit().putString("url", url == null ? "" : url.trim()).apply();
+        sp(c).edit().putString("search_url", url == null ? "" : url.trim()).apply();
     }
 
     public static String city(Context c) {
-        return sp(c).getString("city", "Nanterre");
+        return sp(c).getString("zone", DEFAULT_ZONE);
     }
 
     public static void setCity(Context c, String city) {
-        sp(c).edit().putString("city", city).apply();
+        sp(c).edit().putString("zone", city).apply();
     }
 
     public static int radiusKm(Context c) {
